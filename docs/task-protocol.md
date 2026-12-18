@@ -7,7 +7,7 @@ Rmux 只接收状态，不接受远程命令。支持同一设备的一个裸 SS
 ASCII 文本 `v1:key=value:key=value…`，最多 2048 字符。字段不重复，文本值用标准 Base64 编码 UTF-8，不换行。不要包含控制符、双向文本控制符或行分隔符。示例：
 
 ```text
-v1:app=Demo:state=working:ts=1800000015000:start=1800000000000:title=QnVpbGQgQVBL
+v1:app=Demo:state=working:ts=1800000015000:start=1800000000000:title=QnVpbGQgQVBL:provider=openai-codex:model=Z3B0LTUuNA==
 v1:app=Demo:state=blocked:ts=1800000016000:start=1800000000000:id=q-1:title=QnVpbGQgQVBL:msg=Q29udGludWU/
 v1:app=Demo:state=done:ts=1800000025000:start=1800000000000:end=1800000025000:id=r-1:title=QnVpbGQgQVBL
 ```
@@ -22,6 +22,12 @@ v1:app=Demo:state=done:ts=1800000025000:start=1800000000000:end=1800000025000:id
 | `id` | `blocked` 和三种最终结果必填。用 UUID 等生成**每个事件**唯一的标识，1–64 个字母、数字、`_` 或 `-`。同一问题的心跳复用 ID，再次提问、最终结果各用新 ID。 |
 | `title`、`msg` | 可选。分别是任务标题、当前工具名或交互提示，Base64 编码。手机最多显示 160 / 200 个 UTF-16 单元。建议只传简短摘要，不传完整对话、工具参数或密钥。 |
 | `ctx` | 可选，0–100 的上下文使用百分比，不是执行进度。 |
+| `provider` | 可选，与 `model` 一起使用。模型服务商 ID，1–64 个 ASCII 字符，以字母或数字开头，后续允许字母、数字、`_`、`.`、`-`。不使用账号、URL 或 API Key。 |
+| `model` | 可选，标准 Base64 编码的模型 ID。解码后 1–128 个 ASCII 字符，以字母或数字开头，后续允许字母、数字、`_`、`.`、`+`、`@`、`:`、`/`、`-`；不允许 `://`。上例为 `gpt-5.4`。 |
+
+Rmux 1.7.0 起根据当前终端或 tmux 活动窗格的 `provider` 匹配手机已配置的 Magpie 额度来源。`app` 仍然表示 Harness，不能用模型名称代替服务商。建议在启动、切换模型、请求实际改用另一服务商时立即上报，并在后续快照及心跳中保留两个字段。例如 `openai-codex`、`kimi-coding`、`anthropic`、`github-copilot`、`openrouter`。未知服务商仅显示名称，不作为请求地址。旧插件可省略这两个字段，旧版客户端会忽略它们。
+
+插件不查询额度，不传输输入/输出 Token 明细或账号凭据。手机显示的是匹配服务商的订阅窗口或余额，不是本次对话的消耗。多账号时优先显示最近观察到额度变化的账号，这只是推断。关闭 Magpie 的「终端实时额度」或选择「仅手动」可停止终端自动查询。
 
 ## 发送方式（二选一）
 

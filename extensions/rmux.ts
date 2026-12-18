@@ -20,7 +20,9 @@ function line(value?: string): string {
     return [...first.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ").trim()].slice(0, 96).join("");
 }
 
-function encode(r: Report, usage?: number | null): string {
+type Selection = { provider: string; id: string };
+
+function encode(r: Report, usage?: number | null, model?: Selection): string {
     const fields = ["v1", "app=Pi", `state=${r.state}`, `ts=${Date.now()}`];
     if (r.start) fields.push(`start=${r.start}`);
     if (r.end) fields.push(`end=${r.end}`);
@@ -28,6 +30,11 @@ function encode(r: Report, usage?: number | null): string {
     if (r.title) fields.push(`title=${Buffer.from(r.title).toString("base64")}`);
     if (r.message) fields.push(`msg=${Buffer.from(r.message).toString("base64")}`);
     if (usage != null && Number.isFinite(usage)) fields.push(`ctx=${usage.toFixed(1)}`);
+    // Never forward the provider configuration, base URL, headers, tokens or account details.
+    if (model && /^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(model.provider) &&
+        /^[a-z0-9][a-z0-9_.+@:/-]{0,127}$/i.test(model.id) && !model.id.includes("://")) {
+        fields.push(`provider=${model.provider}`, `model=${Buffer.from(model.id).toString("base64")}`);
+    }
     return fields.join(":");
 }
 
@@ -56,6 +63,7 @@ export default function rmux(pi: ExtensionAPI) {
     let writing: Promise<void> | undefined;
     let nextPaneValue: string | undefined;
     let usage: number | null | undefined;
+    let selected: Selection | undefined;
 
     // Parallel tools can update faster than the tmux client starts. Keep one write in flight
     // and the newest snapshot, not a growing queue of obsolete commands.
@@ -72,7 +80,7 @@ export default function rmux(pi: ExtensionAPI) {
         if (!timer) return;
         if (ctx) usage = ctx.getContextUsage()?.percent;
         const report = dialog ?? current;
-        const record = encode(report, usage);
+        const record = encode(report, usage, selected);
         if (pane) {
             // Preserve up to three other outcomes across the phone's polling interval.
             recent = recent.filter(r => Date.now() - r.end! < 40_000);
@@ -85,8 +93,20 @@ export default function rmux(pi: ExtensionAPI) {
 
     pi.on("session_start", (_event, ctx) => {
         if (timer || ctx.mode !== "tui" || !process.stdout.isTTY) return;
+        selected = ctx.model;
         timer = setInterval(() => publish(), 15_000);
         timer.unref();
+        publish(ctx);
+    });
+    pi.on("model_select", (event, ctx) => {
+        selected = event.model;
+        publish(ctx);
+    });
+    pi.on("message_start", (event, ctx) => {
+        const msg = event.message;
+        if (msg.role !== "assistant" || !msg.provider || !msg.model) return;
+        if (selected?.provider === msg.provider && selected.id === msg.model) return;
+        selected = { provider: msg.provider, id: msg.model };
         publish(ctx);
     });
     pi.on("input", event => {
@@ -104,6 +124,7 @@ export default function rmux(pi: ExtensionAPI) {
             pending = undefined;
         }
         outcome = undefined;
+        selected = ctx.model;
         publish(ctx);
     });
     pi.on("tool_execution_start", (event, ctx) => {
@@ -160,6 +181,7 @@ export default function rmux(pi: ExtensionAPI) {
         current = { state: "idle" };
         dialog = undefined;
         recent = [];
+        selected = undefined;
         tools.clear();
     });
 }

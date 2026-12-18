@@ -8,7 +8,7 @@ delete process.env.TMUX;
 delete process.env.TMUX_PANE;
 Object.defineProperty(process.stdout, "isTTY", { value: true });
 
-function extension(t, { hidden = false, mode = "tui" } = {}) {
+function extension(t, { hidden = false, mode = "tui", model } = {}) {
     process.env.RMUX_PRIVATE = hidden ? "1" : "0";
     const events = new Map();
     const reports = [];
@@ -21,13 +21,14 @@ function extension(t, { hidden = false, mode = "tui" } = {}) {
         if (body === "clear") reports.push(null);
         else {
             const fields = Object.fromEntries(body.split(":").map(f => [f.slice(0, f.indexOf("=")), f.slice(f.indexOf("=") + 1)]));
-            for (const key of ["title", "msg"]) if (fields[key]) fields[key] = Buffer.from(fields[key], "base64").toString();
+            assert.ok(body.length + 3 <= 2048);
+            for (const key of ["title", "msg", "model"]) if (fields[key]) fields[key] = Buffer.from(fields[key], "base64").toString();
             reports.push(fields);
         }
         return true;
     });
     rmux({ on: (name, handler) => events.set(name, handler), getSessionName: () => "Test session" });
-    const ctx = { mode, getContextUsage: () => ({ percent: 24.15 }) };
+    const ctx = { mode, model, getContextUsage: () => ({ percent: 24.15 }) };
     const emit = (event, data = {}) => events.get(event)?.({ type: event, ...data }, ctx);
     emit("session_start");
     t.after(() => emit("session_shutdown"));
@@ -103,6 +104,33 @@ test("a prompt from an earlier extension must not reset elapsed time on resume",
     emit("agent_start");
     assert.equal(last().start, "1000000");
     assert.equal(last().title, "Run checks");
+});
+
+test("model selection updates immediately and an actual assistant provider wins over the configured one", t => {
+    const model = { provider: "openai-codex", id: "gpt-5.4", baseUrl: "private-url", headers: { key: "secret" } };
+    const { emit, start, last, reports } = extension(t, { model });
+    assert.equal(last().provider, "openai-codex");
+    assert.equal(last().model, "gpt-5.4");
+    start("build");
+    const clock = last().start;
+    emit("message_start", { message: { role: "assistant", provider: "openrouter", model: "anthropic/claude:fast" } });
+    assert.equal(last().provider, "openrouter");
+    assert.equal(last().model, "anthropic/claude:fast");
+    emit("model_select", { model: { provider: "kimi-coding", id: "kimi-for-coding" } });
+    assert.equal(last().model, "kimi-for-coding");
+    assert.equal(last().provider, "kimi-coding");
+    assert.equal(last().start, clock);
+    assert.doesNotMatch(JSON.stringify(reports), /private-url|secret/);
+});
+
+test("invalid selectors stay out of the record and don't break task reporting", t => {
+    const { emit, last } = extension(t);
+    for (const [provider, id] of [["evil'; run", "model"], ["test", "https://private"], ["test", "x".repeat(129)], ["test", "x\ny"]]) {
+        emit("model_select", { model: { provider, id } });
+        assert.equal(last().provider, undefined);
+        assert.equal(last().model, undefined);
+        assert.equal(last().state, "idle");
+    }
 });
 
 test("noninteractive Pi stays silent", t => {
